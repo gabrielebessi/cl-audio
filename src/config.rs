@@ -22,10 +22,17 @@ fn app_support() -> PathBuf {
 
 #[derive(Serialize, Deserialize, Default)]
 struct Settings {
+    #[serde(default)]
     meetings_root: Option<PathBuf>,
+    /// The user's company, named in prompts and in the action items heading.
+    #[serde(default)]
+    company: Option<String>,
+    /// A `claude -p` prompt that rewrites clienti.json, e.g. a skill: "/my-plugin:cl-audio-sync".
+    #[serde(default)]
+    sync_command: Option<String>,
 }
 
-fn settings_file() -> PathBuf {
+pub fn settings_file() -> PathBuf {
     app_support().join("settings.json")
 }
 
@@ -40,7 +47,7 @@ pub fn meetings_root() -> PathBuf {
 
 /// Applies to the next meetings: the ones already archived stay where they are.
 pub fn set_meetings_root(folder: &Path) -> anyhow::Result<()> {
-    let settings = Settings { meetings_root: Some(folder.to_path_buf()) };
+    let settings = Settings { meetings_root: Some(folder.to_path_buf()), ..read_settings() };
     std::fs::create_dir_all(app_support())?;
     std::fs::write(settings_file(), serde_json::to_vec_pretty(&settings)?)?;
     Ok(())
@@ -50,8 +57,17 @@ pub fn processing_root() -> PathBuf {
     meetings_root().join(PROCESSING_FOLDER)
 }
 
-pub fn projects_cache() -> PathBuf {
-    meetings_root().join(".progetti.json")
+pub fn company() -> Option<String> {
+    read_settings().company.filter(|c| !c.trim().is_empty())
+}
+
+pub fn sync_command() -> Option<String> {
+    read_settings().sync_command.filter(|c| !c.trim().is_empty())
+}
+
+/// Clients and projects (see projects.rs).
+pub fn clients_file() -> PathBuf {
+    app_support().join("clienti.json")
 }
 
 pub fn whisper_model() -> PathBuf {

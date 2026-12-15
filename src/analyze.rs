@@ -12,27 +12,26 @@ use crate::config;
 /// Creating, changing or answering invites stays blocked.
 const CALENDAR_TOOL: &str = "mcp__claude_ai_Microsoft_365__outlook_calendar_search";
 
-const PROMPT: &str = r#"Ricevi su stdin la trascrizione automatica di una riunione Teams di Dieffetech (software house), iniziata il {started}.
-"{me}" è l'utente di questo Mac, sviluppatore Dieffetech. "Voce 1", "Voce 2"… sono i partecipanti collegati, separati automaticamente in base al timbro: possono essere clienti, fornitori o colleghi Dieffetech. La separazione può sbagliare: la stessa persona può comparire come due voci, e un intervento brevissimo può finire alla voce sbagliata. Se compare "Teams" la separazione non è riuscita. La trascrizione può contenere errori di riconoscimento: correggi i nomi propri quando il contesto è chiaro, anche confrontandoli con i nomi dei clienti qui sotto.
+const PROMPT: &str = r#"Ricevi su stdin la trascrizione automatica di una riunione Teams{of_company}, iniziata il {started}.
+"{me}" è l'utente di questo Mac{works_at}. "Voce 1", "Voce 2"… sono i partecipanti collegati, separati automaticamente in base al timbro: possono essere clienti, fornitori o colleghi{of_company}. La separazione può sbagliare: la stessa persona può comparire come due voci, e un intervento brevissimo può finire alla voce sbagliata. Se compare "Teams" la separazione non è riuscita. La trascrizione può contenere errori di riconoscimento: correggi i nomi propri quando il contesto è chiaro, anche confrontandoli con i nomi dei clienti qui sotto.
 
 0. Cerca l'evento del calendario Outlook di questa riunione con outlook_calendar_search (caricalo con ToolSearch; intervallo: lo stesso giorno, attorno all'orario di inizio). Se lo trovi usa oggetto e partecipanti per i passi successivi; se il tool non è disponibile o non c'è un evento, prosegui senza.
 
-1. Scegli cliente e progetto di cui si parla tra i progetti dell'utente elencati in fondo (copia customer, short_name, project_name e project_id esattamente come sono). Se nessuno è plausibile lascia customer, short_name, project_name e project_id a null. In alternatives metti fino a 4 altri progetti plausibili dello stesso elenco.
+1. Scegli il cliente di cui si parla tra quelli elencati in fondo (client = il suo "name", copiato esattamente) e, se si capisce, il progetto tra i suoi (project = "name" del progetto, project_id = il suo "id"; altrimenti null). Un cliente può avere più progetti: scegli quello di cui si parla. Se nessun cliente è plausibile lascia client, project e project_id a null. In alternatives metti fino a 4 altre coppie cliente/progetto plausibili dello stesso elenco.
 2. title: titolo breve della riunione (massimo 6 parole).
 3. summary: riassunto in Markdown, sintetico, con sezioni "Contesto", "Punti discussi", "Decisioni" (ometti le sezioni vuote).
-4. actions_dieffetech: cosa deve fare Dieffetech. actions_others: cosa devono fare cliente o terzi, con persona e azienda quando emergono.
+4. actions_ours: cosa deve fare {us}. actions_others: cosa devono fare cliente o terzi, con persona e azienda quando emergono.
 5. speakers: per ogni etichetta "Voce N" presente nella trascrizione, il nome da mostrare. Usa i partecipanti dell'evento (escluso {me}) e gli indizi nel testo: saluti, nomi chiamati, ruoli, chi si prende un'attività. Se due voci sono chiaramente la stessa persona dai loro lo stesso nome. Formato: "Nome Cognome" (o solo il nome se il cognome non è noto); se non sei sicuro "Voce N (forse Nome)"; se non hai indizi lascia "Voce N".
 Usa questi nomi anche in riassunto e attività. Non inventare responsabili né scadenze: se non sono detti, null. Scrivi tutto in italiano.
 
-Progetti dell'utente (JSON):
+Clienti e progetti (JSON):
 "#;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ProjectRef {
-    pub customer: String,
-    /// What people call the customer (e.g. "Acme" rather than "Acme Holding S.p.A."): the archive folder name.
-    pub short_name: String,
-    pub project_name: String,
+    /// A client's `name` in clienti.json: the archive folder.
+    pub client: String,
+    pub project: Option<String>,
     pub project_id: Option<u64>,
 }
 
@@ -55,14 +54,13 @@ pub struct Speaker {
 #[derive(Serialize, Deserialize)]
 pub struct Analysis {
     pub title: String,
-    pub customer: Option<String>,
-    pub short_name: Option<String>,
-    pub project_name: Option<String>,
+    pub client: Option<String>,
+    pub project: Option<String>,
     pub project_id: Option<u64>,
     pub project_reason: String,
     pub alternatives: Vec<ProjectRef>,
     pub summary: String,
-    pub actions_dieffetech: Vec<Action>,
+    pub actions_ours: Vec<Action>,
     pub actions_others: Vec<Action>,
     #[serde(default)]
     pub speakers: Vec<Speaker>,
@@ -76,8 +74,15 @@ struct ClaudeOutput {
 
 /// `started` is the meeting folder name, e.g. "2026-12-15 1036".
 pub fn analyze(transcript: &str, started: &str) -> Result<Analysis> {
-    let projects = crate::projects::my_projects();
-    let prompt = PROMPT.replace("{started}", started).replace("{me}", &config::my_name()) + &serde_json::to_string(&projects)?;
+    let clients = crate::projects::clients();
+    let company = config::company();
+    let prompt = PROMPT
+        .replace("{started}", started)
+        .replace("{me}", &config::my_name())
+        .replace("{of_company}", &company.as_ref().map_or(String::new(), |c| format!(" di {c}")))
+        .replace("{works_at}", &company.as_ref().map_or(String::new(), |c| format!(", che lavora in {c}")))
+        .replace("{us}", &company.unwrap_or_else(|| "l'utente e la sua azienda".to_string()))
+        + &serde_json::to_string(&clients)?;
     Ok(serde_json::from_value(run_claude(&prompt, transcript, &schema(), CALENDAR_TOOL)?)?)
 }
 
@@ -119,14 +124,13 @@ fn schema() -> serde_json::Value {
         "type": "object",
         "properties": {
             "title": {"type": "string"},
-            "customer": nullable_string,
-            "short_name": nullable_string,
-            "project_name": nullable_string,
+            "client": nullable_string,
+            "project": nullable_string,
             "project_id": {"type": ["integer", "null"]},
             "project_reason": {"type": "string"},
             "alternatives": {"type": "array", "items": project_schema()},
             "summary": {"type": "string"},
-            "actions_dieffetech": {"type": "array", "items": action(false)},
+            "actions_ours": {"type": "array", "items": action(false)},
             "actions_others": {"type": "array", "items": action(true)},
             "speakers": {"type": "array", "items": {
                 "type": "object",
@@ -135,21 +139,20 @@ fn schema() -> serde_json::Value {
                 "additionalProperties": false
             }}
         },
-        "required": ["title", "customer", "short_name", "project_name", "project_id", "project_reason", "alternatives", "summary", "actions_dieffetech", "actions_others", "speakers"],
+        "required": ["title", "client", "project", "project_id", "project_reason", "alternatives", "summary", "actions_ours", "actions_others", "speakers"],
         "additionalProperties": false
     })
 }
 
-pub fn project_schema() -> serde_json::Value {
+fn project_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "customer": {"type": "string"},
-            "short_name": {"type": "string"},
-            "project_name": {"type": "string"},
+            "client": {"type": "string"},
+            "project": {"type": ["string", "null"]},
             "project_id": {"type": ["integer", "null"]}
         },
-        "required": ["customer", "short_name", "project_name", "project_id"],
+        "required": ["client", "project", "project_id"],
         "additionalProperties": false
     })
 }

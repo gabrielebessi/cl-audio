@@ -15,9 +15,7 @@ App nella barra dei menu del Mac che registra le riunioni Microsoft Teams e ne f
 - Mac con Apple Silicon e macOS 14.4 o successivo (serve il Core Audio process tap).
 - [Homebrew](https://brew.sh), Xcode Command Line Tools (`xcode-select --install`), Rust 1.85 o successivo (`rustup`).
 - [Claude Code](https://code.claude.com) da terminale, con login a un piano Claude (Pro, Max, Team o Enterprise).
-- Opzionali, come connettori del tuo account claude.ai:
-  - un connettore di gestione progetti che espone il tool `list_my_projects` (il nostro si chiama "Gestionale"): senza, le riunioni finiscono in `_Da smistare`;
-  - Microsoft 365, per leggere dall'invito Outlook i partecipanti e dare un nome alle voci.
+- Opzionale: il connettore Microsoft 365 sul tuo account claude.ai, per leggere dall'invito Outlook i partecipanti e dare un nome alle voci.
 
 ## Installazione
 
@@ -74,6 +72,38 @@ Al primo avvio, e dopo ogni nuova build, macOS chiede di consentire:
 
 Se l'icona non compare nella barra dei menu, la barra è piena: in Impostazioni di Sistema → Barra dei menu controlla che cl-audio sia attiva, spegni le icone che non usi e trascina cl-audio verso destra tenendo premuto ⌘.
 
+### 6. Clienti e progetti
+
+L'app sceglie cliente e progetto della riunione da `~/Library/Application Support/cl-audio/clienti.json`. Il `name` del cliente è il nome della sua cartella nell'archivio; un cliente può avere più progetti.
+
+```json
+{
+  "clients": [
+    { "name": "Acme", "legal_name": "Acme Holding S.p.A.", "projects": [{ "name": "Portale clienti", "id": 12 }, { "name": "App mobile" }] },
+    { "name": "Beta" }
+  ]
+}
+```
+
+Senza questo file le riunioni finiscono in `_Da smistare`. Il file si può scrivere a mano oppure farlo generare da un comando di sincronizzazione (vedi sotto), per esempio una skill di Claude Code che legge i progetti dal tuo gestionale.
+
+### 7. Impostazioni
+
+`~/Library/Application Support/cl-audio/settings.json`, tutte facoltative:
+
+| Chiave | Significato |
+|---|---|
+| `meetings_root` | cartella delle riunioni; si cambia anche dal menu «Cambia cartella…» (predefinita `~/Riunioni`) |
+| `company` | nome della tua azienda, usato nei prompt e come intestazione delle attività vostre (senza: "Noi") |
+| `sync_command` | prompt o skill di Claude Code che riscrive `clienti.json` mettendo in `updated` la data del giorno; l'app lo lancia con `claude -p` al massimo una volta al giorno, passando il percorso del file come argomento |
+
+```json
+{
+  "company": "Acme Software",
+  "sync_command": "/mio-plugin:cl-audio-sync"
+}
+```
+
 ## Uso
 
 1. Entra in una riunione Teams: compare "Riunione Teams in corso. Vuoi registrarla?". Avvisa i partecipanti che registri.
@@ -99,14 +129,14 @@ bin=~/Applications/cl-audio.app/Contents/MacOS/cl-audio
 "$bin" probe            # processi audio, stato di Teams e microfono usato
 "$bin" record 20        # registra 20 secondi in _In lavorazione
 "$bin" process <dir>    # trascrive, analizza e archivia una cartella
-"$bin" projects         # progetti letti dal connettore, con il nome della cartella
+"$bin" projects         # clienti e progetti (lancia la sincronizzazione se serve)
 ```
 
 | Problema | Causa probabile |
 |---|---|
 | Manca la tua voce | eri in muto, oppure Teams usa un microfono virtuale (BlackHole, dispositivo aggregato) |
 | Manca l'audio degli altri | permesso "Registrazione audio di sistema" negato |
-| Riunioni sempre in `_Da smistare` | connettore dei progetti non disponibile per `claude -p` |
+| Riunioni sempre in `_Da smistare` | `clienti.json` mancante o vuoto, oppure sincronizzazione fallita (vedi il log) |
 | Nessuna notifica | permesso negato in Impostazioni di Sistema → Notifiche |
 
 ## Limiti

@@ -15,7 +15,7 @@ pub const META_FILE: &str = "meta.json";
 pub fn archive(dir: &Path, analysis: &Analysis) -> Result<PathBuf> {
     let started = dir.file_name().unwrap().to_string_lossy().to_string();
     let project = confirm_project(analysis);
-    let customer_folder = project.as_ref().map_or(config::UNSORTED_FOLDER.to_string(), |p| sanitize(&p.short_name));
+    let client_folder = project.as_ref().map_or(config::UNSORTED_FOLDER.to_string(), |p| sanitize(&p.client));
 
     name_voices(&dir.join(transcribe::TRANSCRIPT_FILE), analysis)?;
     std::fs::write(dir.join(SUMMARY_FILE), summary_markdown(&started, project.as_ref(), analysis))?;
@@ -23,7 +23,7 @@ pub fn archive(dir: &Path, analysis: &Analysis) -> Result<PathBuf> {
     let meta = serde_json::json!({"started": started, "project": project, "analysis": analysis});
     std::fs::write(dir.join(META_FILE), serde_json::to_string_pretty(&meta)?)?;
 
-    let target = unique_path(&config::meetings_root().join(customer_folder).join(format!("{started} - {}", sanitize(&analysis.title))));
+    let target = unique_path(&config::meetings_root().join(client_folder).join(format!("{started} - {}", sanitize(&analysis.title))));
     std::fs::create_dir_all(target.parent().unwrap())?;
     std::fs::rename(dir, &target)?;
     Ok(target)
@@ -42,17 +42,12 @@ fn name_voices(transcript: &Path, analysis: &Analysis) -> Result<()> {
 
 /// Suggested project first, then the alternatives; cancelling leaves the meeting unsorted.
 fn confirm_project(analysis: &Analysis) -> Option<ProjectRef> {
-    let suggested = match (&analysis.customer, &analysis.short_name, &analysis.project_name) {
-        (Some(customer), Some(short_name), Some(project_name)) => Some(ProjectRef {
-            customer: customer.clone(),
-            short_name: short_name.clone(),
-            project_name: project_name.clone(),
-            project_id: analysis.project_id,
-        }),
-        _ => None,
-    };
+    let suggested = analysis.client.as_ref().map(|client| ProjectRef {
+        client: client.clone(),
+        project: analysis.project.clone(),
+        project_id: analysis.project_id,
+    });
     let candidates: Vec<ProjectRef> = suggested.into_iter().chain(analysis.alternatives.iter().cloned()).collect();
-    let label = |p: &ProjectRef| format!("{} — {}", p.short_name, p.project_name);
     let mut options: Vec<String> = candidates.iter().map(label).collect();
     options.push(config::UNSORTED_FOLDER.to_string());
 
@@ -62,16 +57,25 @@ fn confirm_project(analysis: &Analysis) -> Option<ProjectRef> {
 }
 
 fn summary_markdown(started: &str, project: Option<&ProjectRef>, analysis: &Analysis) -> String {
-    let project_line = project.map_or("da smistare".to_string(), |p| format!("{} — {} ({})", p.short_name, p.project_name, p.customer));
+    let project_line = project.map_or("da smistare".to_string(), label);
     format!("# {}\n\n**Data:** {started}  \n**Progetto:** {project_line}\n\n{}\n", analysis.title, analysis.summary.trim())
 }
 
 fn actions_markdown(started: &str, analysis: &Analysis) -> String {
-    let mut out = format!("# Attività — {} ({started})\n\n## Dieffetech\n\n", analysis.title);
-    push_actions(&mut out, &analysis.actions_dieffetech);
+    let us = config::company().unwrap_or_else(|| "Noi".to_string());
+    let mut out = format!("# Attività — {} ({started})\n\n## {us}\n\n", analysis.title);
+    push_actions(&mut out, &analysis.actions_ours);
     out.push_str("\n## Cliente e terzi\n\n");
     push_actions(&mut out, &analysis.actions_others);
     out
+}
+
+/// "Acme — Portale clienti", or just "Acme" when the project isn't known.
+fn label(project: &ProjectRef) -> String {
+    match &project.project {
+        Some(name) => format!("{} — {name}", project.client),
+        None => project.client.clone(),
+    }
 }
 
 fn push_actions(out: &mut String, actions: &[Action]) {

@@ -1,99 +1,80 @@
-//! The user's projects from the Gestionale, fetched through `claude -p` and cached for the day.
+//! Clients and their projects, from `clienti.json` in the app folder: written by hand or by a sync command.
 //!
-//! A separate call because claude.ai connectors may still be connecting when `claude -p` starts:
-//! here we can retry, and the analysis gets the list without depending on the connector.
+//! The sync command (setting `sync_command`, e.g. a Claude Code skill that reads a project management
+//! system) runs through `claude -p` at most once a day and rewrites the file itself.
 
-use std::time::Duration;
+use std::process::Command;
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::analyze::{ProjectRef, project_schema, run_claude};
 use crate::config;
 
-const GESTIONALE_TOOL: &str = "mcp__claude_ai_Gestionale__list_my_projects";
-const ATTEMPTS: u32 = 3;
-const RETRY_DELAY: Duration = Duration::from_secs(10);
+/// Enough for a skill to read the projects and write the file; the skill's own `allowed-tools` grant the rest.
+const SYNC_TOOLS: &str = "Skill,ToolSearch,Read,Write,Glob";
 
-// claude.ai connectors are still "pending" when -p starts: ToolSearch waits for them,
-// otherwise Claude answers that the tool is missing.
-const PROMPT: &str = "Il connettore Gestionale è attivo ma all'avvio può essere ancora in connessione: se list_my_projects non è tra i tuoi tool, caricalo con ToolSearch (query \"select:mcp__claude_ai_Gestionale__list_my_projects\"), che aspetta i server in connessione. Poi chiama list_my_projects e restituisci tutti i progetti: per ognuno il nome del cliente come da Gestionale (customer), il nome del progetto (project_name), l'id (project_id) e short_name, il nome breve con cui in azienda si chiama quel cliente o prodotto (es. \"Acme\" invece di \"Acme Holding S.p.A.\"), adatto come nome di cartella. Se una delle cartelle esistenti elencate in fondo corrisponde, usa esattamente quel nome. Se il tool non è disponibile restituisci available=false e projects vuoto.\n\nCartelle esistenti: ";
-
-#[derive(Serialize, Deserialize)]
-struct Cache {
-    date: String,
-    projects: Vec<ProjectRef>,
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Client {
+    /// What people call the client (e.g. "Acme" rather than "Acme Holding S.p.A."): the archive folder name.
+    pub name: String,
+    #[serde(default)]
+    pub legal_name: Option<String>,
+    #[serde(default)]
+    pub projects: Vec<Project>,
 }
 
-#[derive(Deserialize)]
-struct Fetched {
-    available: bool,
-    projects: Vec<ProjectRef>,
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Project {
+    pub name: String,
+    #[serde(default)]
+    pub id: Option<u64>,
 }
 
-/// Today's cached list, else a fresh fetch, else yesterday's (or older) list rather than nothing.
-pub fn my_projects() -> Vec<ProjectRef> {
+#[derive(Serialize, Deserialize, Default)]
+struct ClientsFile {
+    /// Day of the last sync (YYYY-MM-DD); absent in a hand-written file.
+    #[serde(default)]
+    updated: Option<String>,
+    #[serde(default)]
+    clients: Vec<Client>,
+}
+
+/// The clients list, synced first when a sync command is set and today's sync hasn't run yet.
+pub fn clients() -> Vec<Client> {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let cached = read_cache();
-    if let Some(cache) = cached.as_ref().filter(|c| c.date == today) {
-        return cache.projects.clone();
+    let synced_today = read().updated.as_deref() == Some(today.as_str());
+    if let Some(command) = config::sync_command().filter(|_| !synced_today)
+        && let Err(err) = sync(&command)
+    {
+        crate::log(&format!("sincronizzazione clienti non riuscita, uso l'elenco esistente: {err:#}"));
     }
-    match fetch() {
-        Ok(projects) => {
-            write_cache(&Cache { date: today, projects: projects.clone() });
-            projects
-        }
-        Err(err) => {
-            crate::log(&format!("progetti dal Gestionale non disponibili: {err:#}"));
-            cached.map(|c| c.projects).unwrap_or_default()
-        }
-    }
+    read().clients
 }
 
-fn fetch() -> Result<Vec<ProjectRef>> {
-    for attempt in 1..=ATTEMPTS {
-        let prompt = format!("{PROMPT}{}", existing_folders().join(", "));
-        let fetched: Fetched = serde_json::from_value(run_claude(&prompt, "", &schema(), GESTIONALE_TOOL)?)?;
-        if fetched.available && !fetched.projects.is_empty() {
-            return Ok(fetched.projects);
-        }
-        crate::log(&format!("Gestionale non ancora pronto (tentativo {attempt}/{ATTEMPTS})"));
-        std::thread::sleep(RETRY_DELAY);
+fn sync(command: &str) -> Result<()> {
+    crate::log(&format!("sincronizzazione clienti con {command}"));
+    // The file path goes as the argument, so a skill doesn't have to work out where the app keeps it.
+    let prompt = format!("{command} {}", config::clients_file().display());
+    let output = Command::new(config::tool("claude"))
+        .args(["-p", &prompt, "--tools", SYNC_TOOLS, "--no-session-persistence"])
+        .current_dir(config::meetings_root())
+        .output()?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stdout).trim());
     }
-    bail!("Gestionale non raggiungibile dopo {ATTEMPTS} tentativi")
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    if read().updated.as_deref() != Some(today.as_str()) {
+        bail!("il comando non ha aggiornato {}: {}", config::clients_file().display(), String::from_utf8_lossy(&output.stdout).trim());
+    }
+    Ok(())
 }
 
-/// Customer folders already in the archive, so short names stay the same over time.
-fn existing_folders() -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(config::meetings_root()) else {
-        return Vec::new();
+fn read() -> ClientsFile {
+    let Ok(json) = std::fs::read(config::clients_file()) else {
+        return ClientsFile::default();
     };
-    entries
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .filter(|name| !name.starts_with('_') && !name.starts_with('.'))
-        .collect()
-}
-
-fn read_cache() -> Option<Cache> {
-    serde_json::from_slice(&std::fs::read(config::projects_cache()).ok()?).ok()
-}
-
-fn write_cache(cache: &Cache) {
-    if let Ok(json) = serde_json::to_vec_pretty(cache) {
-        let _ = std::fs::write(config::projects_cache(), json);
-    }
-}
-
-fn schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "available": {"type": "boolean"},
-            "projects": {"type": "array", "items": project_schema()}
-        },
-        "required": ["available", "projects"],
-        "additionalProperties": false
+    serde_json::from_slice(&json).unwrap_or_else(|err| {
+        crate::log(&format!("{} non valido: {err}", config::clients_file().display()));
+        ClientsFile::default()
     })
 }

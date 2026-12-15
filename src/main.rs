@@ -31,7 +31,7 @@ const USAGE: &str = "uso:
   cl-audio probe             processi audio visti da Core Audio
   cl-audio record <sec>      registra per <sec> secondi in \"_In lavorazione\"
   cl-audio process <dir>     trascrive, analizza e archivia una cartella
-  cl-audio projects          progetti dal Gestionale con il nome breve della cartella";
+  cl-audio projects          clienti e progetti (sincronizza se serve)";
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -45,8 +45,9 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         ["projects"] => {
-            for p in projects::my_projects() {
-                println!("{:<20} {} ({})", p.short_name, p.project_name, p.customer);
+            for client in projects::clients() {
+                let projects: Vec<&str> = client.projects.iter().map(|p| p.name.as_str()).collect();
+                println!("{:<20} {}", client.name, projects.join(" · "));
             }
             Ok(())
         }
