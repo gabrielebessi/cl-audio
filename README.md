@@ -85,7 +85,7 @@ L'app sceglie cliente e progetto della riunione da `~/Library/Application Suppor
 }
 ```
 
-Senza questo file le riunioni finiscono in `_Da smistare`. Il file si può scrivere a mano oppure farlo generare da un comando di sincronizzazione (vedi sotto), per esempio una skill di Claude Code che legge i progetti dal tuo gestionale.
+Senza questo file le riunioni finiscono in `_Da smistare`. Si modifica dal menu «Modifica clienti e progetti…», che lo apre in Visual Studio Code se installato, altrimenti nell'editor di testo predefinito (e lo crea con un esempio da compilare), oppure lo genera un comando di sincronizzazione (vedi sotto), per esempio una skill di Claude Code che legge i progetti dal tuo gestionale. Se il file non è valido l'app lo segnala con una notifica.
 
 ### 7. Impostazioni
 
@@ -95,7 +95,7 @@ Senza questo file le riunioni finiscono in `_Da smistare`. Il file si può scriv
 |---|---|
 | `meetings_root` | cartella delle riunioni; si cambia anche dal menu «Cambia cartella…» (predefinita `~/Riunioni`) |
 | `company` | nome della tua azienda, usato nei prompt e come intestazione delle attività vostre (senza: "Noi") |
-| `sync_command` | prompt o skill di Claude Code che riscrive `clienti.json` mettendo in `updated` la data del giorno; l'app lo lancia con `claude -p` al massimo una volta al giorno, passando il percorso del file come argomento |
+| `sync_command` | prompt o skill di Claude Code che riscrive `clienti.json` mettendo in `updated` la data del giorno; l'app lo lancia con `claude -p` al massimo una volta al giorno, passando il percorso del file come argomento, e subito da «Sincronizza clienti ora» |
 
 ```json
 {
@@ -118,6 +118,7 @@ Dal menu:
 
 - **Registra ora / Ferma registrazione**: per le chiamate non rilevate in automatico;
 - **Apri cartella riunioni** e **Cambia cartella…** (predefinita `~/Riunioni`);
+- **Modifica clienti e progetti…** e **Sincronizza clienti ora**;
 - **Rielabora registrazioni in sospeso**: riprende quelle rimaste in `_In lavorazione` dopo un errore.
 
 ## Risoluzione problemi

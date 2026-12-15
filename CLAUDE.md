@@ -10,7 +10,7 @@ App macOS (Rust, nessun framework UI) nella barra dei menu: registra le riunioni
 - `recorder.rs`: due WAV mono in `_In lavorazione/<data ora>/` (`mic.wav` = utente, `teams.wav` = partecipanti).
 - `pipeline.rs`: transcribe → analyze → archive; ogni passo è ripetibile sulla stessa cartella (Rielabora).
 - `transcribe.rs` (whisper-cli + VAD, ffmpeg) e `diarize.rs` (sherpa-onnx, solo traccia Teams → "Voce N").
-- `projects.rs`: clienti (con più progetti) da `clienti.json`; se `sync_command` è impostato lo lancia con `claude -p` una volta al giorno. `analyze.rs`: prompt + JSON schema, cliente/progetto dall'elenco, nomi delle voci da Outlook.
+- `projects.rs`: clienti (con più progetti) da `clienti.json`; se `sync_command` è impostato lo lancia con `claude -p` una volta al giorno o dal menu. Apre il file in VS Code se c'è, altrimenti nell'editor di testo predefinito; accetta le virgolette curve di TextEdit. `analyze.rs`: prompt + JSON schema, cliente/progetto dall'elenco, nomi delle voci da Outlook.
 - `archive.rs`: Markdown, conferma progetto, spostamento in `<root>/<cliente>/`.
 - `dialogs.rs` (osascript: domanda, scelta progetto, scelta cartella), `notifications.rs` (UNUserNotificationCenter, clic → Finder).
 - `config.rs`: percorsi, costanti, impostazioni (`~/Library/Application Support/cl-audio/settings.json`: `meetings_root`, `company`, `sync_command`).

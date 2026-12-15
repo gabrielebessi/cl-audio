@@ -1,4 +1,4 @@
-//! Menu bar item: status, manual start/stop, open the archive, retry failed meetings.
+//! Menu bar item: status, manual start/stop, archive folder, clients list, retry failed meetings.
 
 use std::sync::mpsc::{Sender, channel};
 
@@ -9,7 +9,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::controller::{self, Command, Status};
-use crate::{config, dialogs, notifications, pipeline};
+use crate::{config, dialogs, notifications, pipeline, projects};
 
 enum UserEvent {
     Menu(MenuEvent),
@@ -22,6 +22,8 @@ struct Items {
     stop: MenuItem,
     open: MenuItem,
     change_folder: MenuItem,
+    edit_clients: MenuItem,
+    sync_clients: MenuItem,
     retry: MenuItem,
     quit: MenuItem,
 }
@@ -53,6 +55,8 @@ pub fn run() -> ! {
         stop: MenuItem::new("Ferma registrazione", false, None),
         open: MenuItem::new("Apri cartella riunioni", true, None),
         change_folder: MenuItem::new(folder_label(), true, None),
+        edit_clients: MenuItem::new("Modifica clienti e progetti…", true, None),
+        sync_clients: MenuItem::new("Sincronizza clienti ora", true, None),
         retry: MenuItem::new("Rielabora registrazioni in sospeso", true, None),
         quit: MenuItem::new("Esci", true, None),
     };
@@ -82,7 +86,7 @@ pub fn run() -> ! {
 fn build_tray(items: &Items) -> TrayIcon {
     let menu = Menu::new();
     let separator = PredefinedMenuItem::separator();
-    menu.append_items(&[&items.status, &separator, &items.start, &items.stop, &items.open, &items.change_folder, &items.retry, &PredefinedMenuItem::separator(), &items.quit])
+    menu.append_items(&[&items.status, &separator, &items.start, &items.stop, &items.open, &items.change_folder, &PredefinedMenuItem::separator(), &items.edit_clients, &items.sync_clients, &PredefinedMenuItem::separator(), &items.retry, &PredefinedMenuItem::separator(), &items.quit])
         .expect("menu");
     TrayIconBuilder::new().with_menu(Box::new(menu)).with_icon(mascot(false)).with_tooltip(crate::APP_NAME).build().expect("icona menu bar")
 }
@@ -116,6 +120,10 @@ fn handle_menu(items: &Items, event: &MenuEvent, commands: &Sender<Command>) -> 
         notifications::open_in_finder(&config::meetings_root());
     } else if id == items.change_folder.id() {
         change_folder(items);
+    } else if id == items.edit_clients.id() {
+        projects::open_for_editing();
+    } else if id == items.sync_clients.id() {
+        projects::sync_now();
     } else if id == items.retry.id() {
         pipeline::retry_pending();
     } else if id == items.quit.id() {
