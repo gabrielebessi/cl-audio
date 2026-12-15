@@ -115,3 +115,7 @@ bin=~/Applications/cl-audio.app/Contents/MacOS/cl-audio
 - Più persone nella stessa sala con un solo PC risultano una voce sola.
 - Con molti partecipanti la separazione delle voci può dividere una persona in più voci.
 - Se cambi microfono in Teams a metà chiamata, l'app continua a registrare quello iniziale.
+
+## Licenza
+
+MIT, vedi [LICENSE](LICENSE). I modelli scaricati hanno le licenze dei rispettivi progetti.
