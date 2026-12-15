@@ -1,0 +1,102 @@
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+/// New Teams is `com.microsoft.teams2`; the prefix also covers its helper processes.
+pub const TEAMS_BUNDLE_PREFIX: &str = "com.microsoft.teams";
+pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// How long Teams may release the mic before we consider the meeting over (rejoin, device switch).
+pub const END_GRACE: Duration = Duration::from_secs(30);
+pub const PROMPT_TIMEOUT_SECS: u32 = 120;
+pub const UNSORTED_FOLDER: &str = "_Da smistare";
+pub const PROCESSING_FOLDER: &str = "_In lavorazione";
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").expect("HOME non impostata"))
+}
+
+fn app_support() -> PathBuf {
+    home().join("Library/Application Support/cl-audio")
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Settings {
+    meetings_root: Option<PathBuf>,
+}
+
+fn settings_file() -> PathBuf {
+    app_support().join("settings.json")
+}
+
+fn read_settings() -> Settings {
+    std::fs::read(settings_file()).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default()
+}
+
+/// Where meetings are archived: chosen from the menu, `~/Riunioni` by default.
+pub fn meetings_root() -> PathBuf {
+    read_settings().meetings_root.unwrap_or_else(|| home().join("Riunioni"))
+}
+
+/// Applies to the next meetings: the ones already archived stay where they are.
+pub fn set_meetings_root(folder: &Path) -> anyhow::Result<()> {
+    let settings = Settings { meetings_root: Some(folder.to_path_buf()) };
+    std::fs::create_dir_all(app_support())?;
+    std::fs::write(settings_file(), serde_json::to_vec_pretty(&settings)?)?;
+    Ok(())
+}
+
+pub fn processing_root() -> PathBuf {
+    meetings_root().join(PROCESSING_FOLDER)
+}
+
+pub fn projects_cache() -> PathBuf {
+    meetings_root().join(".progetti.json")
+}
+
+pub fn whisper_model() -> PathBuf {
+    app_support().join("models/ggml-large-v3-turbo.bin")
+}
+
+/// Silero VAD for whisper: each track is silent while the other side talks.
+pub fn vad_model() -> PathBuf {
+    app_support().join("models/ggml-silero-v5.1.2.bin")
+}
+
+pub fn segmentation_model() -> PathBuf {
+    app_support().join("models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx")
+}
+
+pub fn speaker_embedding_model() -> PathBuf {
+    app_support().join("models/wespeaker_en_voxceleb_resnet34_LM.onnx")
+}
+
+/// First name of the macOS user: the label of the microphone track.
+pub fn my_name() -> String {
+    let full_name = std::process::Command::new("/usr/bin/id").arg("-F").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let first = full_name.and_then(|n| n.split_whitespace().next().map(str::to_string)).unwrap_or_else(|| "io".to_string());
+    // The account name may be all lowercase ("mario").
+    let mut chars = first.chars();
+    chars.next().map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// The app icon inside the bundle, for dialogs; `None` when running the bare binary.
+pub fn app_icon() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let icon = exe.parent()?.parent()?.join("Resources/AppIcon.icns");
+    icon.exists().then_some(icon)
+}
+
+pub fn log_file() -> PathBuf {
+    home().join("Library/Logs/cl-audio.log")
+}
+
+/// An app bundle does not inherit the shell PATH, so look in the usual install folders.
+pub fn tool(name: &str) -> PathBuf {
+    let candidates = [
+        PathBuf::from("/opt/homebrew/bin").join(name),
+        PathBuf::from("/usr/local/bin").join(name),
+        home().join(".local/bin").join(name),
+    ];
+    candidates.into_iter().find(|p| p.exists()).unwrap_or_else(|| PathBuf::from(name))
+}
