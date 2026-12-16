@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/icon-1024.png" width="160" alt="cl-audio"></p>
+<p align="center"><img src="assets/cover.jpg" alt="cl-audio: la mascotte con le cuffie davanti a un MacBook con una chiamata Teams"></p>
 
 # cl-audio
 
