@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{config, diarize};
 use crate::recorder::{MIC_FILE, TEAMS_FILE};
@@ -16,11 +16,12 @@ pub const AUDIO_FILE: &str = "audio.m4a";
 /// Label of the remote side when diarization is unavailable.
 const REMOTE_FALLBACK: &str = "Teams";
 
-struct Segment {
-    start_ms: u64,
-    end_ms: u64,
-    speaker: String,
-    text: String,
+#[derive(Serialize)]
+pub struct Segment {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub speaker: String,
+    pub text: String,
 }
 
 #[derive(Deserialize)]
@@ -64,7 +65,8 @@ pub fn transcribe(dir: &Path) -> Result<String> {
         segments.extend(track);
     }
     segments.sort_by_key(|s| s.start_ms);
-    let transcript = render(&segments, &me);
+    let header = format!("# Trascrizione\n\n_{me} = microfono di questo Mac · gli altri sono i partecipanti collegati, separati per voce_\n");
+    let transcript = render(&segments, &header);
     std::fs::write(&transcript_path, &transcript)?;
 
     mix_to_m4a(&wavs, &dir.join(AUDIO_FILE))?;
@@ -76,12 +78,25 @@ pub fn transcribe(dir: &Path) -> Result<String> {
 
 /// Segments with an empty speaker, plus the 16 kHz copy (the caller deletes it after diarization).
 fn transcribe_track(wav: &Path) -> Result<(Vec<Segment>, PathBuf)> {
-    // whisper.cpp wants 16 kHz mono.
     let input = wav.with_extension("16k.wav");
-    run(Command::new(config::tool("ffmpeg")).args(["-y", "-loglevel", "error", "-i"]).arg(wav).args(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"]).arg(&input))?;
+    to_16k(wav, &input, 0)?;
+    Ok((whisper(&input)?, input))
+}
 
-    // whisper appends ".json" to -of: mic.wav -> mic -> mic.json
-    let out_base = wav.with_extension("");
+/// whisper.cpp wants 16 kHz mono; `from_ms` skips the start (live chunks).
+pub fn to_16k(wav: &Path, output: &Path, from_ms: u64) -> Result<()> {
+    run(Command::new(config::tool("ffmpeg"))
+        .args(["-y", "-loglevel", "error", "-ss", &format!("{}ms", from_ms), "-i"])
+        .arg(wav)
+        .args(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
+        .arg(output))
+}
+
+/// Segments of a 16 kHz WAV, with an empty speaker and times from the start of the file.
+pub fn whisper(input: &Path) -> Result<Vec<Segment>> {
+    // whisper appends ".json" to -of: mic.16k.wav -> mic.16k -> mic.16k.json
+    let out_base = input.with_extension("");
+    let json_path = PathBuf::from(format!("{}.json", out_base.display()));
     run(Command::new(config::tool("whisper-cli"))
         .arg("-m")
         .arg(config::whisper_model())
@@ -91,21 +106,19 @@ fn transcribe_track(wav: &Path) -> Result<(Vec<Segment>, PathBuf)> {
         .arg("-vm")
         .arg(config::vad_model())
         .args(["-ml", "60", "-sow", "-l", "it", "-oj", "-np", "-f"])
-        .arg(&input)
+        .arg(input)
         .arg("-of")
         .arg(&out_base))?;
 
-    let json_path = out_base.with_extension("json");
     let output: WhisperOutput = serde_json::from_slice(&std::fs::read(&json_path)?).context("JSON di whisper non valido")?;
     std::fs::remove_file(&json_path)?;
 
-    let segments = output
+    Ok(output
         .transcription
         .into_iter()
         .map(|s| Segment { start_ms: s.offsets.from, end_ms: s.offsets.to, speaker: String::new(), text: s.text.trim().to_string() })
         .filter(|s| !is_noise(&s.text))
-        .collect();
-    Ok((segments, input))
+        .collect())
 }
 
 /// "Voce N" from the voice that speaks most during each segment; "Teams" if diarization fails.
@@ -127,9 +140,9 @@ fn is_noise(text: &str) -> bool {
     text.is_empty() || (text.starts_with('[') && text.ends_with(']')) || text.contains("Amara.org")
 }
 
-/// Consecutive segments of the same speaker become one paragraph.
-fn render(segments: &[Segment], me: &str) -> String {
-    let mut out = format!("# Trascrizione\n\n_{me} = microfono di questo Mac · gli altri sono i partecipanti collegati, separati per voce_\n");
+/// Consecutive segments of the same speaker become one paragraph, after `header`.
+pub fn render(segments: &[Segment], header: &str) -> String {
+    let mut out = header.to_string();
     let mut current: Option<&str> = None;
     for segment in segments {
         if current == Some(segment.speaker.as_str()) {

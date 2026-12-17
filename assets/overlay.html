@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>cl-audio</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --soft: #f5f5f7;
+    --accent: #0a66d8; --del-bg: #ffe5e3; --del-fg: #b3261e; --ins-bg: #ddf4e2; --ins-fg: #1a7f37;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1e1e1e; --fg: #f2f2f7; --muted: #98989d; --line: #38383a; --soft: #2a2a2c;
+      --accent: #4c9dff; --del-bg: #4a1f1c; --del-fg: #ff9a92; --ins-bg: #173a22; --ins-fg: #7ee29a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.4 -apple-system, BlinkMacSystemFont, sans-serif; background: var(--bg); color: var(--fg); }
+  header { position: sticky; top: 0; background: var(--bg); border-bottom: 1px solid var(--line); padding: 10px 12px 0; z-index: 1; }
+  .status { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .status .rec { color: #d70015; font-weight: 600; }
+  .status .left { display: flex; align-items: center; gap: 8px; }
+  button.btn.stop { border-color: #d70015; color: #d70015; }
+  button.btn.stop.confirm { background: #d70015; color: #fff; }
+  .tabs { display: flex; gap: 16px; }
+  .tabs button { border: 0; background: none; padding: 6px 0; font: inherit; color: var(--muted); border-bottom: 2px solid transparent; cursor: pointer; }
+  .tabs button.on { color: var(--fg); border-color: var(--accent); font-weight: 600; }
+  main { padding: 8px 12px 16px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 0 6px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li.item { padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .row { display: flex; gap: 8px; align-items: flex-start; }
+  .row input[type=checkbox] { margin-top: 2px; }
+  .text { flex: 1; cursor: text; }
+  .done .text { color: var(--muted); text-decoration: line-through; }
+  .meta { color: var(--muted); }
+  .mine { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+  .icon { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; }
+  .icon:hover { color: var(--fg); }
+  .proposal { margin: 6px 0 0 24px; padding: 6px 8px; background: var(--soft); border-radius: 6px; }
+  .proposal .label { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  del { background: var(--del-bg); color: var(--del-fg); text-decoration: line-through; border-radius: 2px; }
+  ins { background: var(--ins-bg); color: var(--ins-fg); text-decoration: none; border-radius: 2px; }
+  .actions { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  button.btn { font: inherit; font-size: 12px; padding: 3px 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  .edit { display: grid; gap: 4px; margin-left: 24px; }
+  .edit input, .add input { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--fg); width: 100%; }
+  .edit .two { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .add { margin-top: 6px; }
+  .empty { color: var(--muted); padding: 24px 0; text-align: center; }
+  .seg { margin: 0 0 8px; }
+  .seg .who { font-weight: 600; }
+  .seg .time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="status"><span class="left"><button class="btn stop" id="stop" hidden>■ Ferma</button><span id="status"></span></span><button class="btn" id="refresh" hidden>Aggiorna ora</button></div>
+  <nav class="tabs"><button id="tab-todo" class="on">Attività</button><button id="tab-transcript">Trascrizione</button></nav>
+</header>
+<main id="todo"></main>
+<main id="transcript" hidden></main>
+<script>
+let state = null;
+let editing = null;          // id of the item being edited
+let shownSegments = -1;
+
+const h = (tag, props = {}, ...children) => {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else if (key === 'class') el.className = value;
+    else if (value !== false && value != null) el.setAttribute(key, value === true ? '' : value);
+  }
+  for (const child of children.flat()) if (child != null) el.append(child);
+  return el;
+};
+
+async function call(path, body) {
+  const response = await fetch(path, body ? { method: 'POST', body: JSON.stringify(body) } : {});
+  return response.json();
+}
+
+async function edit(change) {
+  state = await call('/edit', change);
+  render();
+}
+
+// "Preparare la stima — Marco, Acme (entro lunedì)": how an action reads in the list and in the diff.
+function line(action) {
+  const who = [action.owner, action.company].filter(Boolean).join(', ');
+  return action.task + (who ? ' — ' + who : '') + (action.due ? ' (entro ' + action.due + ')' : '');
+}
+
+// Word diff, VS Code style: each changed run reads as removed words (red), then added words (green).
+function diff(before, after) {
+  const a = before.split(/\s+/), b = after.split(/\s+/);
+  const lcs = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+  const out = [];
+  let removed = [], added = [];
+  const word = (node) => out.push(out.length ? ' ' : '', node);
+  const flush = () => {
+    if (removed.length) word(h('del', {}, removed.join(' ')));
+    if (added.length) word(h('ins', {}, added.join(' ')));
+    removed = []; added = [];
+  };
+  let i = 0, j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) { flush(); word(a[i]); i++; j++; }
+    else if (i < a.length && (j === b.length || lcs[i + 1][j] >= lcs[i][j + 1])) removed.push(a[i++]);
+    else added.push(b[j++]);
+  }
+  flush();
+  return out;
+}
+
+function proposalBox(item) {
+  const p = item.proposal;
+  if (item.merging) return h('div', { class: 'proposal' }, h('div', { class: 'label' }, 'Claude sta unendo le due versioni…'));
+  if (!p.action) {
+    return h('div', { class: 'proposal' },
+      h('div', { class: 'label' }, 'Claude propone di togliere questa attività'),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn', onclick: () => edit({ op: 'keep_mine', id: item.id }) }, 'Tieni la mia'),
+        h('button', { class: 'btn primary', onclick: () => edit({ op: 'accept_proposal', id: item.id }) }, 'Elimina')));
+  }
+  const buttons = [h('button', { class: 'btn', onclick: () => edit({ op: 'keep_mine', id: item.id }) }, 'Tieni la mia')];
+  if (p.merged) {
+    buttons.push(h('button', { class: 'btn primary', onclick: () => edit({ op: 'accept_proposal', id: item.id }) }, "Usa l'unione"));
+  } else {
+    buttons.push(h('button', { class: 'btn', onclick: () => edit({ op: 'accept_proposal', id: item.id }) }, 'Usa quella di Claude'));
+    buttons.push(h('button', { class: 'btn primary', onclick: () => edit({ op: 'merge', id: item.id }) }, 'Unisci'));
+  }
+  return h('div', { class: 'proposal' },
+    h('div', { class: 'label' }, p.merged ? 'Versione unita da Claude' : 'Claude propone una modifica'),
+    h('div', {}, diff(line(item), line(p.action))),
+    h('div', { class: 'actions' }, buttons));
+}
+
+function editor(item) {
+  const task = h('input', { value: item.task, placeholder: 'Attività' });
+  const owner = h('input', { value: item.owner || '', placeholder: 'Chi' });
+  const due = h('input', { value: item.due || '', placeholder: 'Entro' });
+  const save = () => { editing = null; edit({ op: 'update', id: item.id, task: task.value, owner: owner.value, due: due.value }); };
+  const cancel = () => { editing = null; render(); };
+  const keys = (e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') cancel(); };
+  [task, owner, due].forEach((input) => input.addEventListener('keydown', keys));
+  setTimeout(() => task.focus());
+  return h('div', { class: 'edit' }, task, h('div', { class: 'two' }, owner, due),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn primary', onclick: save }, 'Salva'),
+      h('button', { class: 'btn', onclick: cancel }, 'Annulla')));
+}
+
+function itemRow(item) {
+  const li = h('li', { class: 'item' + (item.done ? ' done' : '') });
+  if (editing === item.id) {
+    li.append(editor(item));
+  } else {
+    li.append(h('div', { class: 'row' },
+      h('input', { type: 'checkbox', checked: item.done, onchange: (e) => edit({ op: 'done', id: item.id, done: e.target.checked }) }),
+      h('span', { class: 'text', title: 'Clic per modificare', onclick: () => { editing = item.id; render(); } }, line(item)),
+      item.mine ? h('span', { class: 'mine', title: 'Scritta o confermata da te: Claude può solo proporre modifiche' }, 'tua') : null,
+      h('button', { class: 'icon', title: 'Elimina', onclick: () => edit({ op: 'delete', id: item.id }) }, '×')));
+  }
+  if (item.proposal || item.merging) li.append(proposalBox(item));
+  return li;
+}
+
+function section(title, side, items) {
+  const input = h('input', { placeholder: '+ Aggiungi attività' });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && input.value.trim()) edit({ op: 'add', side, task: input.value });
+  });
+  return [h('h2', {}, title), h('ul', {}, items.map(itemRow)), h('div', { class: 'add' }, input)];
+}
+
+function renderTodo() {
+  const root = document.getElementById('todo');
+  if (!state.recording) {
+    root.replaceChildren(h('p', { class: 'empty' }, 'Nessuna riunione in corso.'));
+    return;
+  }
+  const items = state.list.items.filter((i) => !i.deleted);
+  const hint = items.length || !state.base.claude ? null
+    : h('p', { class: 'empty' }, 'Le prime attività compaiono dopo qualche minuto di riunione, o con «Aggiorna ora».');
+  root.replaceChildren(hint || '',
+    ...section(state.base.us, 'ours', items.filter((i) => i.side === 'ours')),
+    ...section('Cliente e terzi', 'others', items.filter((i) => i.side === 'others')));
+}
+
+function render() {
+  const status = document.getElementById('status');
+  const refresh = document.getElementById('refresh');
+  status.replaceChildren(state.recording ? h('span', { class: 'rec' }, '● Registrazione in corso') : 'In attesa di una riunione Teams');
+  document.getElementById('stop').hidden = !state.recording;
+  refresh.hidden = !(state.recording && state.base.claude);
+  refresh.disabled = !!state.updating;
+  refresh.textContent = state.updating ? 'Aggiornamento in corso…' : 'Aggiorna ora';
+  renderTodo();
+}
+
+function timestamp(ms) {
+  const s = Math.floor(ms / 1000);
+  return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+async function renderTranscript() {
+  const root = document.getElementById('transcript');
+  if (!state.recording) {
+    shownSegments = -1;
+    root.replaceChildren(h('p', { class: 'empty' }, 'Nessuna riunione in corso.'));
+    return;
+  }
+  if (state.segments === shownSegments) return;
+  shownSegments = state.segments;
+  const segments = await call('/transcript');
+  const atBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 40;
+  root.replaceChildren(...(segments.length
+    ? segments.map((s) => h('p', { class: 'seg' }, h('span', { class: 'time' }, timestamp(s.start_ms)), h('span', { class: 'who' }, s.speaker + ': '), s.text))
+    : [h('p', { class: 'empty' }, 'La trascrizione compare dopo circa un minuto.')]));
+  if (atBottom) window.scrollTo(0, document.body.scrollHeight);
+}
+
+// Typing in an input must not be interrupted by the periodic refresh.
+const busy = () => editing !== null || document.activeElement?.tagName === 'INPUT' && document.activeElement.value;
+
+async function poll() {
+  try {
+    const next = await call('/state');
+    if (!busy()) { state = next; render(); }
+    else state = { ...next, list: state?.list ?? next.list };
+    if (!document.getElementById('transcript').hidden) await renderTranscript();
+  } catch (e) { /* the app is closing */ }
+}
+
+function showTab(name) {
+  for (const tab of ['todo', 'transcript']) {
+    document.getElementById(tab).hidden = tab !== name;
+    document.getElementById('tab-' + tab).classList.toggle('on', tab === name);
+  }
+  if (name === 'transcript') { shownSegments = -1; renderTranscript(); }
+}
+
+document.getElementById('tab-todo').onclick = () => showTab('todo');
+document.getElementById('tab-transcript').onclick = () => showTab('transcript');
+// Stopping ends the recording for good: a second click within 3 seconds confirms it.
+let stopTimer = null;
+document.getElementById('stop').onclick = async (e) => {
+  const button = e.currentTarget;
+  if (!stopTimer) {
+    button.textContent = 'Conferma stop';
+    button.classList.add('confirm');
+    stopTimer = setTimeout(() => { stopTimer = null; button.textContent = '■ Ferma'; button.classList.remove('confirm'); }, 3000);
+    return;
+  }
+  clearTimeout(stopTimer); stopTimer = null;
+  button.textContent = '■ Ferma'; button.classList.remove('confirm');
+  state = await call('/stop', {}); render();
+};
+document.getElementById('refresh').onclick = async () => { state = await call('/refresh', {}); render(); };
+poll();
+setInterval(poll, 1500);
+</script>
+</body>
+</html>

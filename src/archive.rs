@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::analyze::{Action, Analysis, ProjectRef};
-use crate::{config, dialogs, transcribe};
+use crate::todo::TodoList;
+use crate::{config, dialogs, projects, transcribe};
 
 pub const SUMMARY_FILE: &str = "riassunto.md";
 pub const ACTIONS_FILE: &str = "attivita.md";
@@ -13,9 +14,8 @@ pub const META_FILE: &str = "meta.json";
 
 /// `dir` is named after the start time ("2026-12-14 1530"), see controller.
 pub fn archive(dir: &Path, analysis: &Analysis) -> Result<PathBuf> {
-    let started = dir.file_name().unwrap().to_string_lossy().to_string();
+    let started = started(dir);
     let project = confirm_project(analysis);
-    let client_folder = project.as_ref().map_or(config::UNSORTED_FOLDER.to_string(), |p| sanitize(&p.client));
 
     name_voices(&dir.join(transcribe::TRANSCRIPT_FILE), analysis)?;
     std::fs::write(dir.join(SUMMARY_FILE), summary_markdown(&started, project.as_ref(), analysis))?;
@@ -23,7 +23,30 @@ pub fn archive(dir: &Path, analysis: &Analysis) -> Result<PathBuf> {
     let meta = serde_json::json!({"started": started, "project": project, "analysis": analysis});
     std::fs::write(dir.join(META_FILE), serde_json::to_string_pretty(&meta)?)?;
 
-    let target = unique_path(&config::meetings_root().join(client_folder).join(format!("{started} - {}", sanitize(&analysis.title))));
+    move_meeting(dir, project.as_ref(), &format!("{started} - {}", sanitize(&analysis.title)))
+}
+
+/// Without Claude: the user picks the client from clienti.json; the actions are the ones written by hand.
+pub fn archive_plain(dir: &Path, list: &TodoList) -> Result<PathBuf> {
+    let started = started(dir);
+    let project = choose_project("In quale cliente archivio la riunione?", all_projects(), config::UNSORTED_FOLDER);
+    let (ours, others) = list.kept();
+    if !ours.is_empty() || !others.is_empty() {
+        std::fs::write(dir.join(ACTIONS_FILE), format!("# Attività ({started})\n\n{}", actions_sections(&ours, &others)))?;
+    }
+    let meta = serde_json::json!({"started": started, "project": project});
+    std::fs::write(dir.join(META_FILE), serde_json::to_string_pretty(&meta)?)?;
+    move_meeting(dir, project.as_ref(), &started)
+}
+
+fn started(dir: &Path) -> String {
+    dir.file_name().unwrap().to_string_lossy().to_string()
+}
+
+/// Into <root>/<cliente>/<name>, or "_Da smistare" without a project.
+fn move_meeting(dir: &Path, project: Option<&ProjectRef>, name: &str) -> Result<PathBuf> {
+    let client_folder = project.map_or(config::UNSORTED_FOLDER.to_string(), |p| sanitize(&p.client));
+    let target = unique_path(&config::meetings_root().join(client_folder).join(name));
     std::fs::create_dir_all(target.parent().unwrap())?;
     std::fs::rename(dir, &target)?;
     Ok(target)
@@ -48,12 +71,31 @@ fn confirm_project(analysis: &Analysis) -> Option<ProjectRef> {
         project_id: analysis.project_id,
     });
     let candidates: Vec<ProjectRef> = suggested.into_iter().chain(analysis.alternatives.iter().cloned()).collect();
+    let prompt = format!("«{}»\nProgetto suggerito ({}). Confermi?", analysis.title, analysis.project_reason);
+    let default = candidates.first().map_or(config::UNSORTED_FOLDER.to_string(), label);
+    choose_project(&prompt, candidates, &default)
+}
+
+/// Cancelling, or choosing "_Da smistare", leaves the meeting unsorted.
+fn choose_project(prompt: &str, candidates: Vec<ProjectRef>, default: &str) -> Option<ProjectRef> {
     let mut options: Vec<String> = candidates.iter().map(label).collect();
     options.push(config::UNSORTED_FOLDER.to_string());
-
-    let prompt = format!("«{}»\nProgetto suggerito ({}). Confermi?", analysis.title, analysis.project_reason);
-    let choice = dialogs::choose(&prompt, &options, &options[0])?;
+    let choice = dialogs::choose(prompt, &options, default)?;
     candidates.into_iter().find(|p| label(p) == choice)
+}
+
+/// Every client of clienti.json, one entry per project (or the bare client when it has none).
+fn all_projects() -> Vec<ProjectRef> {
+    let mut all = Vec::new();
+    for client in projects::clients() {
+        if client.projects.is_empty() {
+            all.push(ProjectRef { client: client.name.clone(), project: None, project_id: None });
+        }
+        for project in &client.projects {
+            all.push(ProjectRef { client: client.name.clone(), project: Some(project.name.clone()), project_id: project.id });
+        }
+    }
+    all
 }
 
 fn summary_markdown(started: &str, project: Option<&ProjectRef>, analysis: &Analysis) -> String {
@@ -62,11 +104,16 @@ fn summary_markdown(started: &str, project: Option<&ProjectRef>, analysis: &Anal
 }
 
 fn actions_markdown(started: &str, analysis: &Analysis) -> String {
+    format!("# Attività — {} ({started})\n\n{}", analysis.title, actions_sections(&analysis.actions_ours, &analysis.actions_others))
+}
+
+/// "## <azienda>" and "## Cliente e terzi" with their checklists; also used for the live list.
+pub fn actions_sections(ours: &[Action], others: &[Action]) -> String {
     let us = config::company().unwrap_or_else(|| "Noi".to_string());
-    let mut out = format!("# Attività — {} ({started})\n\n## {us}\n\n", analysis.title);
-    push_actions(&mut out, &analysis.actions_ours);
+    let mut out = format!("## {us}\n\n");
+    push_actions(&mut out, ours);
     out.push_str("\n## Cliente e terzi\n\n");
-    push_actions(&mut out, &analysis.actions_others);
+    push_actions(&mut out, others);
     out
 }
 
@@ -83,7 +130,7 @@ fn push_actions(out: &mut String, actions: &[Action]) {
         out.push_str("_Nessuna_\n");
     }
     for action in actions {
-        out.push_str(&format!("- [ ] {}", action.task));
+        out.push_str(&format!("- [{}] {}", if action.done { "x" } else { " " }, action.task));
         let who: Vec<&str> = [action.owner.as_deref(), action.company.as_deref()].into_iter().flatten().collect();
         if !who.is_empty() {
             out.push_str(&format!(" — **{}**", who.join(", ")));

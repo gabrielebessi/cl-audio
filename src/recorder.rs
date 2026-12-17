@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::coreaudio::TeamsTap;
+use crate::live::Live;
 
 pub const MIC_FILE: &str = "mic.wav";
 pub const TEAMS_FILE: &str = "teams.wav";
@@ -21,6 +22,7 @@ pub struct Recording {
     tap: Option<TeamsTap>,
     end_signals: Vec<Sender<Vec<f32>>>,
     writers: Vec<JoinHandle<()>>,
+    live: Live,
 }
 
 impl Recording {
@@ -44,11 +46,12 @@ impl Recording {
             }
         };
         crate::log(&format!("registrazione avviata in {}", dir.display()));
-        Ok(Recording { dir: dir.to_path_buf(), mic, tap, end_signals, writers })
+        Ok(Recording { dir: dir.to_path_buf(), mic, tap, end_signals, writers, live: Live::start(dir) })
     }
 
     /// Stops capturing and waits until both files are finalized.
     pub fn stop(self) -> PathBuf {
+        drop(self.live);
         drop(self.mic);
         drop(self.tap);
         for signal in &self.end_signals {

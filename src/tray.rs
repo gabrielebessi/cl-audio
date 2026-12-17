@@ -1,18 +1,21 @@
-//! Menu bar item: status, manual start/stop, archive folder, clients list, retry failed meetings.
+//! Menu bar item: left click opens the overlay, right click the menu (status, manual start/stop,
+//! archive folder, Claude on/off, clients list, retry failed meetings).
 
 use std::sync::mpsc::{Sender, channel};
 
-use tao::event::{Event, StartCause};
+use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::controller::{self, Command, Status};
+use crate::overlay::Overlay;
 use crate::{config, dialogs, notifications, pipeline, projects};
 
 enum UserEvent {
     Menu(MenuEvent),
+    Tray(TrayIconEvent),
     Status(Status),
 }
 
@@ -20,6 +23,7 @@ struct Items {
     status: MenuItem,
     start: MenuItem,
     stop: MenuItem,
+    claude: CheckMenuItem,
     open: MenuItem,
     change_folder: MenuItem,
     edit_clients: MenuItem,
@@ -36,6 +40,11 @@ pub fn run() -> ! {
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event| {
         let _ = proxy.send_event(UserEvent::Menu(event));
     })));
+
+    let proxy = event_loop.create_proxy();
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        let _ = proxy.send_event(UserEvent::Tray(event));
+    }));
 
     let (commands, receiver) = channel();
     let proxy = event_loop.create_proxy();
@@ -55,20 +64,31 @@ pub fn run() -> ! {
         stop: MenuItem::new("Ferma registrazione", false, None),
         open: MenuItem::new("Apri cartella riunioni", true, None),
         change_folder: MenuItem::new(folder_label(), true, None),
+        claude: CheckMenuItem::new("Riassunto e attività con Claude", true, config::claude_analysis(), None),
         edit_clients: MenuItem::new("Modifica clienti e progetti…", true, None),
         sync_clients: MenuItem::new("Sincronizza clienti ora", true, None),
         retry: MenuItem::new("Rielabora registrazioni in sospeso", true, None),
         quit: MenuItem::new("Esci", true, None),
     };
     let mut tray: Option<TrayIcon> = None;
+    let mut overlay: Option<Overlay> = None;
 
-    event_loop.run(move |event, _, control_flow| {
+    event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             // On macOS the icon must be created once the loop is running.
             Event::NewEvents(StartCause::Init) => {
                 notifications::setup();
                 tray = Some(build_tray(&items));
+                overlay = Overlay::new(target, commands.clone()).inspect_err(|err| crate::log(&format!("finestra delle attività non creata: {err:#}"))).ok();
+            }
+            Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click { rect, button: MouseButton::Left, button_state: MouseButtonState::Up, .. })) => {
+                if let Some(overlay) = &overlay {
+                    overlay.toggle(rect.position.x + rect.size.width as f64 / 2.0, rect.position.y + rect.size.height as f64);
+                }
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if overlay.as_ref().is_some_and(|o| o.id() == window_id) => {
+                overlay.as_ref().unwrap().hide();
             }
             Event::UserEvent(UserEvent::Status(status)) => show_status(&items, tray.as_ref(), status),
             Event::UserEvent(UserEvent::Menu(event)) if handle_menu(&items, &event, &commands) => {
@@ -86,9 +106,9 @@ pub fn run() -> ! {
 fn build_tray(items: &Items) -> TrayIcon {
     let menu = Menu::new();
     let separator = PredefinedMenuItem::separator();
-    menu.append_items(&[&items.status, &separator, &items.start, &items.stop, &items.open, &items.change_folder, &PredefinedMenuItem::separator(), &items.edit_clients, &items.sync_clients, &PredefinedMenuItem::separator(), &items.retry, &PredefinedMenuItem::separator(), &items.quit])
+    menu.append_items(&[&items.status, &separator, &items.start, &items.stop, &items.open, &items.change_folder, &PredefinedMenuItem::separator(), &items.claude, &items.edit_clients, &items.sync_clients, &PredefinedMenuItem::separator(), &items.retry, &PredefinedMenuItem::separator(), &items.quit])
         .expect("menu");
-    TrayIconBuilder::new().with_menu(Box::new(menu)).with_icon(mascot(false)).with_tooltip(crate::APP_NAME).build().expect("icona menu bar")
+    TrayIconBuilder::new().with_menu(Box::new(menu)).with_menu_on_left_click(false).with_icon(mascot(false)).with_tooltip(crate::APP_NAME).build().expect("icona menu bar")
 }
 
 /// The coloured mascot (assets/make_icon.py), with a red dot while recording.
@@ -120,6 +140,10 @@ fn handle_menu(items: &Items, event: &MenuEvent, commands: &Sender<Command>) -> 
         notifications::open_in_finder(&config::meetings_root());
     } else if id == items.change_folder.id() {
         change_folder(items);
+    } else if id == items.claude.id() {
+        if let Err(err) = config::set_claude_analysis(items.claude.is_checked()) {
+            crate::log(&format!("impostazione Claude non salvata: {err:#}"));
+        }
     } else if id == items.edit_clients.id() {
         projects::open_for_editing();
     } else if id == items.sync_clients.id() {

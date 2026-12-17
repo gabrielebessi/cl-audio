@@ -23,7 +23,8 @@ enum State {
     Idle,
     /// The user said no to this call: don't ask again until Teams releases the mic.
     Declined,
-    Recording { recording: Recording, last_in_call: Instant, manual: bool },
+    /// `saw_call`: Teams used the mic during this recording, so its end can close the recording.
+    Recording { recording: Recording, last_in_call: Instant, manual: bool, saw_call: bool },
 }
 
 pub fn run(commands: Receiver<Command>, mut on_status: impl FnMut(Status)) {
@@ -67,10 +68,14 @@ fn tick(state: State, in_call: bool) -> State {
             }
         }
         State::Declined if !in_call => State::Idle,
-        State::Recording { recording, manual, .. } if in_call => State::Recording { recording, last_in_call: Instant::now(), manual },
-        State::Recording { recording, last_in_call, manual } => {
-            if manual || last_in_call.elapsed() < config::END_GRACE {
-                return State::Recording { recording, last_in_call, manual };
+        State::Recording { recording, manual, .. } if in_call => State::Recording { recording, last_in_call: Instant::now(), manual, saw_call: true },
+        State::Recording { recording, last_in_call, manual, saw_call } => {
+            if !saw_call || last_in_call.elapsed() < config::END_GRACE {
+                return State::Recording { recording, last_in_call, manual, saw_call };
+            }
+            // A manual recording may go on without Teams (a meeting in the room): ask instead of stopping.
+            if manual && !dialogs::stop_after_call() {
+                return State::Recording { recording, last_in_call, manual, saw_call: false };
             }
             finish(recording);
             State::Idle
@@ -79,7 +84,8 @@ fn tick(state: State, in_call: bool) -> State {
     }
 }
 
-/// Manual recordings ("Registra ora") only stop from the menu, since there may be no Teams call to watch.
+/// Manual recordings ("Registra ora") stop from the menu, or with a question when a Teams call they
+/// overlapped ends; there may be no call to watch at all.
 fn start(manual: bool) -> Option<State> {
     let name = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
     let mut dir = config::processing_root().join(&name);
@@ -91,7 +97,7 @@ fn start(manual: bool) -> Option<State> {
     }
     pipeline::claim(&dir);
     match Recording::start(&dir) {
-        Ok(recording) => Some(State::Recording { recording, last_in_call: Instant::now(), manual }),
+        Ok(recording) => Some(State::Recording { recording, last_in_call: Instant::now(), manual, saw_call: !manual }),
         Err(err) => {
             let _ = std::fs::remove_dir_all(&dir);
             crate::log(&format!("avvio registrazione fallito: {err:#}"));

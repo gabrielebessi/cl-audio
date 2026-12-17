@@ -1,4 +1,4 @@
-//! After a meeting: transcription → analysis → archive. Each step can be rerun on the same folder.
+//! After a meeting: transcription → analysis (unless turned off) → archive. Each step can be rerun on the same folder.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -6,14 +6,25 @@ use std::sync::Mutex;
 
 use anyhow::Result;
 
-use crate::{analyze, archive, notifications, transcribe};
+use crate::{analyze, archive, config, live, notifications, transcribe};
 
 pub fn process(dir: &Path) -> Result<PathBuf> {
     crate::log(&format!("elaborazione di {}", dir.display()));
     let transcript = transcribe::transcribe(dir)?;
     let started = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
-    let analysis = analyze::analyze(&transcript, &started)?;
-    let target = archive::archive(dir, &analysis)?;
+    let list = live::saved_list(dir);
+    let target = if config::claude_analysis() {
+        let mut analysis = analyze::analyze(&transcript, &started, &list)?;
+        // The user's own items come first and exactly as written: Claude was told to leave them out.
+        let (ours, others) = list.mine();
+        analysis.actions_ours.splice(0..0, ours);
+        analysis.actions_others.splice(0..0, others);
+        live::remove_files(dir);
+        archive::archive(dir, &analysis)?
+    } else {
+        live::remove_files(dir);
+        archive::archive_plain(dir, &list)?
+    };
     crate::log(&format!("archiviata in {}", target.display()));
     Ok(target)
 }
@@ -23,12 +34,25 @@ static BUSY: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 
 /// Marks a folder as in use; false if someone already holds it.
 pub fn claim(dir: &Path) -> bool {
-    BUSY.lock().unwrap().get_or_insert_with(HashSet::new).insert(dir.to_path_buf())
+    let mut busy = BUSY.lock().unwrap();
+    let set = busy.get_or_insert_with(HashSet::new);
+    let claimed = set.insert(dir.to_path_buf());
+    write_busy_file(set);
+    claimed
 }
 
 fn release(dir: &Path) {
     if let Some(set) = BUSY.lock().unwrap().as_mut() {
         set.remove(dir);
+        write_busy_file(set);
+    }
+}
+
+/// One folder per line, for bundle.sh: it must not replace the app while it records or processes.
+fn write_busy_file(set: &HashSet<PathBuf>) {
+    let lines: Vec<String> = set.iter().map(|p| p.display().to_string()).collect();
+    if let Err(err) = std::fs::write(config::busy_file(), lines.join("\n")) {
+        crate::log(&format!("{} non scritto: {err}", config::busy_file().display()));
     }
 }
 

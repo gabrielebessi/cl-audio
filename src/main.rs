@@ -5,10 +5,13 @@ mod controller;
 mod coreaudio;
 mod diarize;
 mod dialogs;
+mod live;
 mod notifications;
+mod overlay;
 mod pipeline;
 mod projects;
 mod recorder;
+mod todo;
 mod transcribe;
 mod tray;
 

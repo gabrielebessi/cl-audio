@@ -11,8 +11,6 @@ use serde::{Deserialize, Serialize};
 use crate::{config, notifications};
 
 /// Enough for a skill to read the projects and write the file; the skill's own `allowed-tools` grant the rest.
-const VSCODE_BUNDLE_ID: &str = "com.microsoft.VSCode";
-
 const SYNC_TOOLS: &str = "Skill,ToolSearch,Read,Write,Glob";
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -72,11 +70,7 @@ pub fn open_for_editing() {
             return;
         }
     }
-    // VS Code when installed (plain JSON, no smart quotes), else the default text editor.
-    let in_vscode = Command::new("/usr/bin/open").args(["-b", VSCODE_BUNDLE_ID]).arg(&file).status().is_ok_and(|s| s.success());
-    if !in_vscode {
-        let _ = Command::new("/usr/bin/open").arg("-t").arg(&file).spawn();
-    }
+    crate::dialogs::open_in_editor(&file);
 }
 
 /// "Sincronizza clienti ora" from the menu: runs in the background and reports with a notification.

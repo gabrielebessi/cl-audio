@@ -8,6 +8,9 @@ pub const TEAMS_BUNDLE_PREFIX: &str = "com.microsoft.teams";
 pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// How long Teams may release the mic before we consider the meeting over (rejoin, device switch).
 pub const END_GRACE: Duration = Duration::from_secs(30);
+/// Live draft during the call: new audio transcribed every minute, action items every few minutes.
+pub const LIVE_CHUNK: Duration = Duration::from_secs(60);
+pub const LIVE_ACTIONS_EVERY: Duration = Duration::from_secs(240);
 pub const PROMPT_TIMEOUT_SECS: u32 = 120;
 pub const UNSORTED_FOLDER: &str = "_Da smistare";
 pub const PROCESSING_FOLDER: &str = "_In lavorazione";
@@ -30,6 +33,9 @@ struct Settings {
     /// A `claude -p` prompt that rewrites clienti.json, e.g. a skill: "/my-plugin:cl-audio-sync".
     #[serde(default)]
     sync_command: Option<String>,
+    /// Summary, action items, speaker names and project through `claude -p`; off: transcript only.
+    #[serde(default)]
+    claude_analysis: Option<bool>,
 }
 
 pub fn settings_file() -> PathBuf {
@@ -47,7 +53,19 @@ pub fn meetings_root() -> PathBuf {
 
 /// Applies to the next meetings: the ones already archived stay where they are.
 pub fn set_meetings_root(folder: &Path) -> anyhow::Result<()> {
-    let settings = Settings { meetings_root: Some(folder.to_path_buf()), ..read_settings() };
+    write_settings(Settings { meetings_root: Some(folder.to_path_buf()), ..read_settings() })
+}
+
+/// On by default.
+pub fn claude_analysis() -> bool {
+    read_settings().claude_analysis.unwrap_or(true)
+}
+
+pub fn set_claude_analysis(enabled: bool) -> anyhow::Result<()> {
+    write_settings(Settings { claude_analysis: Some(enabled), ..read_settings() })
+}
+
+fn write_settings(settings: Settings) -> anyhow::Result<()> {
     std::fs::create_dir_all(app_support())?;
     std::fs::write(settings_file(), serde_json::to_vec_pretty(&settings)?)?;
     Ok(())
@@ -101,6 +119,11 @@ pub fn app_icon() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let icon = exe.parent()?.parent()?.join("Resources/AppIcon.icns");
     icon.exists().then_some(icon)
+}
+
+/// Folders the running app is recording or processing (see pipeline.rs); read by bundle.sh.
+pub fn busy_file() -> PathBuf {
+    app_support().join("busy")
 }
 
 pub fn log_file() -> PathBuf {
